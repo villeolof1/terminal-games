@@ -1,0 +1,1198 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Terminal Games</title>
+<style>
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: #050505;
+    color: #f4f4f4;
+    overflow: hidden;
+  }
+
+  body {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  }
+
+  #terminal {
+    margin: 0;
+    white-space: pre;
+    line-height: 1.05;
+    letter-spacing: 0;
+    user-select: none;
+    outline: none;
+    font-size: min(1.25vw, 15px);
+  }
+
+  @media (max-width: 700px) {
+    #terminal {
+      font-size: 2.25vw;
+    }
+  }
+</style>
+</head>
+<body>
+<pre id="terminal" tabindex="0"></pre>
+<script>
+// ------------------------------------------------------------
+// All terminal games for the browser.
+//
+// This file is meant for GitHub Pages.
+// It uses no Python, no backend, and no external libraries.
+//
+// Controls in menu:
+// 1 = Snake
+// 2 = Flappy Bird
+// 3 = Tetris
+// 4 = Platformer
+// 5 = Pong
+// Q = stop
+//
+// Controls inside games:
+// M or Esc = return to menu
+// Q = stop
+// ------------------------------------------------------------
+
+const terminal = document.getElementById("terminal");
+terminal.focus();
+window.addEventListener("click", () => terminal.focus());
+
+const heldKeys = new Set();
+const keyEvents = [];
+let stopped = false;
+let game = null;
+let mode = "menu";
+let lastFrame = performance.now();
+
+function keyName(event) {
+  if (event.key === "ArrowUp") return "up";
+  if (event.key === "ArrowDown") return "down";
+  if (event.key === "ArrowLeft") return "left";
+  if (event.key === "ArrowRight") return "right";
+  if (event.key === " ") return "space";
+  if (event.key === "Escape") return "esc";
+  return event.key.toLowerCase();
+}
+
+window.addEventListener("keydown", event => {
+  const name = keyName(event);
+  heldKeys.add(name);
+  if (!event.repeat) keyEvents.push(name);
+  if (["up", "down", "left", "right", "space"].includes(name)) event.preventDefault();
+});
+
+window.addEventListener("keyup", event => {
+  heldKeys.delete(keyName(event));
+});
+
+function popEvents() {
+  const events = keyEvents.slice();
+  keyEvents.length = 0;
+  return events;
+}
+
+function clearInput() {
+  keyEvents.length = 0;
+}
+
+function centerLines(lines) {
+  return [
+    "TERMINAL GAMES",
+    "",
+    "1  Snake",
+    "2  Flappy Bird",
+    "3  Tetris",
+    "4  Platformer",
+    "5  Pong",
+    "",
+    "M or Esc returns here from a game",
+    "Q stops",
+    "",
+    "Click this page if keys do not respond."
+  ].join("\n");
+}
+
+function blockLine(width, char) {
+  return char.repeat(width);
+}
+
+function clamp(value, min, max) {
+  return Math.max(min, Math.min(max, value));
+}
+
+// The original terminal games were tuned around about one update
+// every 0.03 seconds. Browsers often draw at about 0.016 seconds.
+// This converts browser frame time into the same game-speed scale.
+function frameStep(dt) {
+  return Math.min(Math.max(dt / 0.03, 0), 2);
+}
+
+function randInt(min, max) {
+  return Math.floor(Math.random() * (max - min + 1)) + min;
+}
+
+function choice(list) {
+  return list[Math.floor(Math.random() * list.length)];
+}
+
+function cellKey(x, y) {
+  return `${x},${y}`;
+}
+
+function parseCell(key) {
+  return key.split(",").map(Number);
+}
+
+function checkExitKeys() {
+  if (heldKeys.has("q")) {
+    stopped = true;
+    mode = "stopped";
+    game = null;
+    return true;
+  }
+
+  if (heldKeys.has("m") || heldKeys.has("esc")) {
+    mode = "menu";
+    game = null;
+    clearInput();
+    return true;
+  }
+
+  return false;
+}
+
+// ------------------------------------------------------------
+// Menu
+// ------------------------------------------------------------
+
+function updateMenu() {
+  for (const key of popEvents()) {
+    if (key === "q") {
+      stopped = true;
+      mode = "stopped";
+      return;
+    }
+
+    if (key === "1") startGame(createSnake());
+    if (key === "2") startGame(createFlappy());
+    if (key === "3") startGame(createTetris());
+    if (key === "4") startGame(createPlatformer());
+    if (key === "5") startGame(createPong());
+  }
+}
+
+function renderMenu() {
+  return [
+    "TERMINAL GAMES",
+    "",
+    "1  Snake",
+    "2  Flappy Bird",
+    "3  Tetris",
+    "4  Platformer",
+    "5  Pong",
+    "",
+    "M or Esc returns here from a game",
+    "Q stops",
+    "",
+    "Click this page if keys do not respond."
+  ].join("\n");
+}
+
+function startGame(nextGame) {
+  game = nextGame;
+  mode = "game";
+  clearInput();
+}
+
+// ------------------------------------------------------------
+// 1. Snake
+// ------------------------------------------------------------
+
+function createSnake() {
+  const BLOCK = "[ ]";
+  const FOOD = " * ";
+  const EMPTY = "   ";
+  const columns = 30;
+  const rows = 20;
+  const MOVE_DELAY = 120;
+
+  let snake, food, direction, nextDirection, score, running, restartAt, lastMove;
+
+  function placeFood() {
+    while (true) {
+      const x = randInt(0, columns - 1);
+      const y = randInt(0, rows - 1);
+      if (!snake.some(([sx, sy]) => sx === x && sy === y)) return [x, y];
+    }
+  }
+
+  function reset() {
+    const mx = Math.floor(columns / 2);
+    const my = Math.floor(rows / 2);
+    snake = [[mx, my], [mx - 1, my], [mx - 2, my]];
+    direction = [1, 0];
+    nextDirection = [1, 0];
+    score = 0;
+    running = true;
+    restartAt = 0;
+    lastMove = performance.now();
+    food = placeFood();
+  }
+
+  function opposite(a, b) {
+    return a[0] + b[0] === 0 && a[1] + b[1] === 0;
+  }
+
+  function changeDirection(newDir) {
+    if (!opposite(direction, newDir)) nextDirection = newDir;
+  }
+
+  function gameOver() {
+    running = false;
+    restartAt = performance.now() + 700;
+  }
+
+  function updateLogic(now) {
+    direction = nextDirection;
+    const [hx, hy] = snake[0];
+    const head = [hx + direction[0], hy + direction[1]];
+
+    if (head[0] < 0 || head[0] >= columns || head[1] < 0 || head[1] >= rows) {
+      gameOver();
+      return;
+    }
+
+    const growing = head[0] === food[0] && head[1] === food[1];
+    const body = growing ? snake : snake.slice(0, -1);
+    if (body.some(([x, y]) => x === head[0] && y === head[1])) {
+      gameOver();
+      return;
+    }
+
+    snake.unshift(head);
+    if (growing) {
+      score += 1;
+      food = placeFood();
+    } else {
+      snake.pop();
+    }
+  }
+
+  reset();
+
+  return {
+    update(now) {
+      if (checkExitKeys()) return;
+
+      for (const key of popEvents()) {
+        if (key === "up" || key === "w") changeDirection([0, -1]);
+        if (key === "down" || key === "s") changeDirection([0, 1]);
+        if (key === "left" || key === "a") changeDirection([-1, 0]);
+        if (key === "right" || key === "d") changeDirection([1, 0]);
+      }
+
+      if (!running && now >= restartAt) reset();
+      if (running && now - lastMove >= MOVE_DELAY) {
+        updateLogic(now);
+        lastMove = now;
+      }
+    },
+
+    render() {
+      const snakeSet = new Set(snake.map(([x, y]) => cellKey(x, y)));
+      const lines = [String(score)];
+
+      for (let y = 0; y < rows; y++) {
+        let line = "|";
+        for (let x = 0; x < columns; x++) {
+          if (snakeSet.has(cellKey(x, y))) line += BLOCK;
+          else if (x === food[0] && y === food[1]) line += FOOD;
+          else line += EMPTY;
+        }
+        line += "|";
+        lines.push(line);
+      }
+
+      lines.push("+" + "-".repeat(columns * BLOCK.length) + "+");
+      return lines.join("\n");
+    }
+  };
+}
+
+// ------------------------------------------------------------
+// 2. Flappy Bird
+// ------------------------------------------------------------
+
+function createFlappy() {
+  const PIPE_BLOCK = "[ ]";
+  const BIRD_BLOCK = " @ ";
+  const EMPTY = "   ";
+  const columns = 42;
+  const rows = 20;
+  const PIPE_WIDTH = 3;
+  const GRAVITY = 0.05;
+  const FLAP_STRENGTH = -0.65;
+  const PIPE_SPEED = 0.18;
+
+  let birdX, birdY, birdSpeed, pipes, score, running, restartAt;
+
+  function gapSize() { return Math.max(5, Math.floor(rows / 3)); }
+  function pipeDistance() { return Math.max(12, Math.floor(columns / 2)); }
+
+  function randomGapY() {
+    const gap = gapSize();
+    return randInt(Math.floor(gap / 2) + 1, rows - Math.floor(gap / 2) - 2);
+  }
+
+  function addPipe() {
+    pipes.push({ x: columns, gapY: randomGapY(), scored: false });
+  }
+
+  function reset() {
+    birdX = Math.floor(columns / 4);
+    birdY = rows / 2;
+    birdSpeed = 0;
+    pipes = [];
+    score = 0;
+    running = true;
+    restartAt = 0;
+    addPipe();
+  }
+
+  function flap() {
+    if (running) birdSpeed = FLAP_STRENGTH;
+  }
+
+  function gameOver() {
+    running = false;
+    restartAt = performance.now() + 700;
+  }
+
+  function movePipes(step) {
+    for (const pipe of pipes) pipe.x -= PIPE_SPEED * step;
+    pipes = pipes.filter(pipe => pipe.x + PIPE_WIDTH > 0);
+    if (pipes[pipes.length - 1].x < columns - pipeDistance()) addPipe();
+  }
+
+  function birdHitsPipe(pipe) {
+    const birdLeft = birdX - 0.4;
+    const birdRight = birdX + 0.4;
+    const birdTop = birdY - 0.4;
+    const birdBottom = birdY + 0.4;
+    const pipeLeft = pipe.x;
+    const pipeRight = pipe.x + PIPE_WIDTH;
+    if (birdRight < pipeLeft || birdLeft > pipeRight) return false;
+
+    const gap = gapSize();
+    const gapTop = pipe.gapY - gap / 2;
+    const gapBottom = pipe.gapY + gap / 2;
+    return !(birdTop > gapTop && birdBottom < gapBottom);
+  }
+
+  function pipeFillsCell(pipe, x, y) {
+    const left = Math.floor(pipe.x);
+    const right = Math.floor(pipe.x + PIPE_WIDTH);
+    if (x < left || x >= right) return false;
+    const gap = gapSize();
+    const top = pipe.gapY - Math.floor(gap / 2);
+    const bottom = pipe.gapY + Math.floor(gap / 2);
+    return y < top || y > bottom;
+  }
+
+  function updateLogic(step) {
+    birdSpeed += GRAVITY * step;
+    birdY += birdSpeed * step;
+    movePipes(step);
+
+    if (birdY < 0 || birdY >= rows) {
+      gameOver();
+      return;
+    }
+
+    for (const pipe of pipes) {
+      if (birdHitsPipe(pipe)) {
+        gameOver();
+        return;
+      }
+    }
+
+    for (const pipe of pipes) {
+      if (pipe.x + PIPE_WIDTH < birdX && !pipe.scored) {
+        score += 1;
+        pipe.scored = true;
+      }
+    }
+  }
+
+  reset();
+
+  return {
+    update(now, dt) {
+      if (checkExitKeys()) return;
+      const step = frameStep(dt);
+      for (const key of popEvents()) {
+        if (key === "space" || key === "up" || key === "w") flap();
+      }
+      if (!running && now >= restartAt) reset();
+      if (running) updateLogic(step);
+    },
+
+    render() {
+      const birdRow = Math.round(birdY);
+      const lines = [String(score)];
+
+      for (let y = 0; y < rows; y++) {
+        let line = "|";
+        for (let x = 0; x < columns; x++) {
+          if (x === birdX && y === birdRow && running) line += BIRD_BLOCK;
+          else if (pipes.some(pipe => pipeFillsCell(pipe, x, y))) line += PIPE_BLOCK;
+          else line += EMPTY;
+        }
+        line += "|";
+        lines.push(line);
+      }
+
+      lines.push("+" + "-".repeat(columns * PIPE_BLOCK.length) + "+");
+      return lines.join("\n");
+    }
+  };
+}
+
+// ------------------------------------------------------------
+// 3. Tetris
+// ------------------------------------------------------------
+
+function createTetris() {
+  const BLOCK = "[ ]";
+  const EMPTY = "   ";
+  const COLUMNS = 10;
+  const ROWS = 20;
+  const FALL_DELAY = 450;
+
+  const START_SHAPES = [
+    [[0, 1], [1, 1], [2, 1], [3, 1]],
+    [[1, 0], [2, 0], [1, 1], [2, 1]],
+    [[1, 0], [0, 1], [1, 1], [2, 1]],
+    [[1, 0], [2, 0], [0, 1], [1, 1]],
+    [[0, 0], [1, 0], [1, 1], [2, 1]],
+    [[0, 0], [0, 1], [1, 1], [2, 1]],
+    [[2, 0], [0, 1], [1, 1], [2, 1]],
+  ];
+
+  function normalize(shape) {
+    const minX = Math.min(...shape.map(([x]) => x));
+    const minY = Math.min(...shape.map(([, y]) => y));
+    return shape.map(([x, y]) => [x - minX, y - minY]).sort((a, b) => a[1] - b[1] || a[0] - b[0]);
+  }
+
+  function rotateClockwise(shape) {
+    return shape.map(([x, y]) => [3 - y, x]);
+  }
+
+  function sameShape(a, b) {
+    return JSON.stringify(a) === JSON.stringify(b);
+  }
+
+  function makeRotations(shape) {
+    const rotations = [];
+    for (let i = 0; i < 4; i++) {
+      shape = normalize(shape);
+      if (!rotations.some(r => sameShape(r, shape))) rotations.push(shape);
+      shape = rotateClockwise(shape);
+    }
+    return rotations;
+  }
+
+  const SHAPES = START_SHAPES.map(makeRotations);
+  let board, piece, score, running, restartAt, lastFall;
+
+  function emptyBoard() {
+    return Array.from({ length: ROWS }, () => Array(COLUMNS).fill(0));
+  }
+
+  function newPiece() {
+    return { x: Math.floor(COLUMNS / 2) - 2, y: 0, rotation: 0, rotations: choice(SHAPES) };
+  }
+
+  function pieceBlocks(testPiece = piece, x = testPiece.x, y = testPiece.y, rotation = testPiece.rotation) {
+    return testPiece.rotations[rotation].map(([bx, by]) => [x + bx, y + by]);
+  }
+
+  function canPlace(testPiece = piece, x = testPiece.x, y = testPiece.y, rotation = testPiece.rotation) {
+    for (const [cx, cy] of pieceBlocks(testPiece, x, y, rotation)) {
+      if (cx < 0 || cx >= COLUMNS || cy >= ROWS) return false;
+      if (cy >= 0 && board[cy][cx]) return false;
+    }
+    return true;
+  }
+
+  function movePiece(dx, dy) {
+    const nx = piece.x + dx;
+    const ny = piece.y + dy;
+    if (canPlace(piece, nx, ny, piece.rotation)) {
+      piece.x = nx;
+      piece.y = ny;
+      return true;
+    }
+    return false;
+  }
+
+  function rotatePiece() {
+    const nextRotation = (piece.rotation + 1) % piece.rotations.length;
+    for (const nudge of [0, -1, 1, -2, 2]) {
+      const nx = piece.x + nudge;
+      if (canPlace(piece, nx, piece.y, nextRotation)) {
+        piece.x = nx;
+        piece.rotation = nextRotation;
+        return;
+      }
+    }
+  }
+
+  function clearRows() {
+    const rowsLeft = board.filter(row => !row.every(Boolean));
+    const cleared = ROWS - rowsLeft.length;
+    if (cleared) {
+      board = Array.from({ length: cleared }, () => Array(COLUMNS).fill(0)).concat(rowsLeft);
+      score += [0, 100, 300, 500, 800][cleared];
+    }
+  }
+
+  function gameOver() {
+    running = false;
+    restartAt = performance.now() + 700;
+  }
+
+  function spawnPiece() {
+    piece = newPiece();
+    if (!canPlace()) gameOver();
+  }
+
+  function lockPiece() {
+    for (const [x, y] of pieceBlocks()) {
+      if (y >= 0) board[y][x] = 1;
+    }
+    clearRows();
+    spawnPiece();
+  }
+
+  function hardDrop() {
+    while (movePiece(0, 1)) {}
+    lockPiece();
+  }
+
+  function reset() {
+    board = emptyBoard();
+    score = 0;
+    running = true;
+    restartAt = 0;
+    lastFall = performance.now();
+    spawnPiece();
+  }
+
+  reset();
+
+  return {
+    update(now) {
+      if (checkExitKeys()) return;
+
+      const events = popEvents();
+      if (running) {
+        for (const key of events) {
+          if (key === "left" || key === "a") movePiece(-1, 0);
+          if (key === "right" || key === "d") movePiece(1, 0);
+          if (key === "down" || key === "s") {
+            if (!movePiece(0, 1)) lockPiece();
+          }
+          if (key === "up" || key === "w") rotatePiece();
+          if (key === "space") hardDrop();
+        }
+      }
+
+      if (!running && now >= restartAt) reset();
+      if (running && now - lastFall >= FALL_DELAY) {
+        if (!movePiece(0, 1)) lockPiece();
+        lastFall = now;
+      }
+    },
+
+    render() {
+      const active = new Set(running ? pieceBlocks().map(([x, y]) => cellKey(x, y)) : []);
+      const lines = [String(score)];
+
+      for (let y = 0; y < ROWS; y++) {
+        let line = "|";
+        for (let x = 0; x < COLUMNS; x++) {
+          line += (board[y][x] || active.has(cellKey(x, y))) ? BLOCK : EMPTY;
+        }
+        line += "|";
+        lines.push(line);
+      }
+
+      lines.push("+" + "-".repeat(COLUMNS * BLOCK.length) + "+");
+      return lines.join("\n");
+    }
+  };
+}
+
+// ------------------------------------------------------------
+// 4. Platformer
+// ------------------------------------------------------------
+
+function createPlatformer() {
+  const LEVELS = [
+    [
+      "........................................................................",
+      "........................................................................",
+      "........................................................................",
+      "........................................................................",
+      "........................................................................",
+      "...............................................................>........",
+      "............................................................########....",
+      "....................................................*...................",
+      "..................................................######................",
+      ".........................................*..............................",
+      ".......................................######.............*.............",
+      "..............................*..........................######.........",
+      "............................######......................................",
+      "...................*....................................................",
+      ".................######...................M.............................",
+      "..@......*..................J.......##############......................",
+      "###########....###############....##################....################",
+      "###########....###############....##################....################",
+    ],
+    [
+      "................................................................................",
+      "................................................................................",
+      "................................................................................",
+      "........................................................................>.......",
+      ".....................................................................######.....",
+      "........................................................*.......................",
+      "......................................................######....................",
+      "...........................................*....................................",
+      ".........................................######..................^^^^...........",
+      "..............................*.................................######..........",
+      "............................######..............................................",
+      "..................*............................................................",
+      "................######........................M...............................",
+      "..@.........................J..........#############...........*...............",
+      "#######.................########.............................#####..............",
+      "#######...^^^^............................^^^^^^...............................",
+      "########..####......M...........######....######.......M.............#########",
+      "########..####...##########.....######....######....###########......#########",
+    ],
+    [
+      "....................................................................................",
+      "....................................................................................",
+      ".................................................................................>..",
+      "..............................................................................######",
+      ".................................................................*..................",
+      "...............................................................######...............",
+      "....................................................*..............................",
+      "..................................................######............................",
+      ".......................................*...........................................",
+      ".....................................######...................*....................",
+      "..........................*................................######..................",
+      "........................######.....................................................",
+      ".............*........................................................M............",
+      "...........######...............J................J...........#############.........",
+      "..@.........................########.........########...............................",
+      "######....^^^^......M.................................^^^^..........................",
+      "######....####...##########.....######....########....####....##############.......",
+      "######....####...##########.....######....########....####....##############.......",
+    ],
+    [
+      "........................................................................................",
+      "........................................................................................",
+      ".....................................................................................>..",
+      "..................................................................................######",
+      ".................................................................*......................",
+      "...............................................................######...................",
+      ".................................................*......................................",
+      "...............................................######......................*............",
+      ".................................*.....................................########.........",
+      "...............................######..................................................",
+      "....................*.................................................................",
+      "..................######.................M..................^^^^.......................",
+      "........*............................###########.............####.......................",
+      "......######..............J.............................................M..............",
+      "..@....................########......................J..............###########........",
+      "######....^^^^..........................^^^^......########.............................",
+      "######....####....M........##########....####.................###############....######",
+      "######....####..########....##########....####.....########....###############....######",
+    ],
+    [
+      "................................................................................",
+      ".............................................................................>..",
+      "..........................................................................######",
+      ".............................................................*..................",
+      "...........................................................######...............",
+      "..............................................*.................................",
+      "............................................######..............................",
+      ".................................*..............................................",
+      "...............................######..........................^^^^.............",
+      "....................*..........................................####.............",
+      "..................######.......................................................",
+      ".........*...............................J................M....................",
+      ".......######.........................########...........########...............",
+      "..@......................J.....................................................",
+      "######................########....................^^^^..........................",
+      "######....M............................M.........####...........J..............",
+      "###########....###############....###########....########....###########.......",
+      "###########....###############....###########....########....###########.......",
+    ],
+    [
+      "............................................................................................",
+      "............................................................................................",
+      ".........................................................................................>..",
+      "......................................................................................######",
+      ".................................................................*..........................",
+      "...............................................................######.......................",
+      "...................................................*.......................................",
+      ".................................................######...................*.................",
+      ".....................................*.................................######...............",
+      "...................................######..................................................",
+      ".......................*.................................................................",
+      ".....................######.....................^^^^^^.........................M..........",
+      "............*..............................J....######....................############.....",
+      "..........######.........................######...........................................",
+      "..@................J...........................................J..........................",
+      "######..........########....^^^^.........................########....^^^^..................",
+      "######...M..................####....###########....M................####....##############",
+      "##############....##############....###########....###########......####....##############",
+    ],
+    [
+      "........................................................................................",
+      ".....................................................................................>..",
+      "..................................................................................######",
+      ".................................................................*......................",
+      "...............................................................######...................",
+      ".................................................*......................................",
+      "...............................................######...................................",
+      ".................................*...........................................*..........",
+      "...............................######.....................................######........",
+      "....................*.................................................................",
+      "..................######...................^^^^........................................",
+      ".......*...................................####...................M....................",
+      ".....######..............M...................................############..............",
+      "..@..................########.......J.................................................",
+      "######..........................########................J..............................",
+      "######....^^^^...............................^^^^....########........^^^^..............",
+      "########..####....###############....########..####................####....###########",
+      "########..####....###############....########..####....###############....###########",
+    ],
+    [
+      "................................................................................................",
+      ".............................................................................................>..",
+      "..........................................................................................######",
+      "....................................................................*.........................",
+      "..................................................................######......................",
+      "......................................................*.......................................",
+      "....................................................######..................^^^^..............",
+      ".......................................*...................................####...............",
+      ".....................................######...................................................",
+      ".........................*...........................................*........................",
+      ".......................######.....................................######......................",
+      ".............*.................................M..............................................",
+      "...........######.........................############.....J.......................M..........",
+      "..@..................J..................................########..............###########......",
+      "######............########.....^^^^..........................................................",
+      "######...M.....................####................^^^^................J......................",
+      "############....############....####....########....####....######....########....############",
+      "############....############....####....########....####....######....########....############",
+    ],
+  ];
+
+  const BLOCK = "[ ]", PLAYER = " @ ", COIN = " * ", ENEMY = " M ", GOAL = " > ", SPIKE = " ^ ", JUMP_PAD = " J ", EMPTY = "   ";
+  const PLAYER_WIDTH = 0.8, PLAYER_HEIGHT = 0.9;
+  const GROUND_ACCEL = 0.13, AIR_ACCEL = 0.09, MAX_RUN_SPEED = 0.48, GROUND_FRICTION = 0.63, AIR_FRICTION = 0.94;
+  const GRAVITY = 0.08, JUMP_STRENGTH = -1.08, BOUNCE_STRENGTH = -1.35, MAX_FALL_SPEED = 0.78;
+  const COYOTE_TIME = 100, JUMP_BUFFER = 120, MAX_VIEW_COLUMNS = 40;
+
+  let levelIndex = 0, worldColumns = 0, worldRows = 0;
+  let solids, coins, spikes, jumpPads, enemies, goal, start;
+  let playerX, playerY, playerVx, playerVy, onGround;
+  let score = 0, scoreAtLevelStart = 0, running = true, restartAt = 0;
+  let jumpWasDown = false, jumpPressedAt = -999999, lastGroundAt = -999999;
+
+  function setHas(set, x, y) { return set.has(cellKey(x, y)); }
+  function isSolidCell(x, y) { return setHas(solids, x, y) || setHas(jumpPads, x, y); }
+
+  function enemyBounds(enemyX, enemyRow) {
+    let left = enemyX, right = enemyX;
+    while (left > 0) {
+      const nx = left - 1;
+      if (isSolidCell(nx, enemyRow) || !isSolidCell(nx, enemyRow + 1) || setHas(spikes, nx, enemyRow)) break;
+      left = nx;
+    }
+    while (right < worldColumns - 1) {
+      const nx = right + 1;
+      if (isSolidCell(nx, enemyRow) || !isSolidCell(nx, enemyRow + 1) || setHas(spikes, nx, enemyRow)) break;
+      right = nx;
+    }
+    return [left, right];
+  }
+
+  function loadLevel(index, keepScore = true) {
+    levelIndex = index % LEVELS.length;
+    const raw = LEVELS[levelIndex];
+    worldRows = raw.length;
+    worldColumns = Math.max(...raw.map(row => row.length));
+    solids = new Set(); coins = new Set(); spikes = new Set(); jumpPads = new Set(); enemies = [];
+    goal = [worldColumns - 2, worldRows - 2];
+    start = [1, worldRows - 3];
+    const enemyStarts = [];
+
+    for (let y = 0; y < raw.length; y++) {
+      const line = raw[y].padEnd(worldColumns, ".");
+      for (let x = 0; x < line.length; x++) {
+        const ch = line[x];
+        if (ch === "#") solids.add(cellKey(x, y));
+        if (ch === "*") coins.add(cellKey(x, y));
+        if (ch === "^") spikes.add(cellKey(x, y));
+        if (ch === "J") jumpPads.add(cellKey(x, y));
+        if (ch === "M") enemyStarts.push([x, y]);
+        if (ch === ">") goal = [x, y];
+        if (ch === "@") start = [x, y];
+      }
+    }
+
+    for (const [x, y] of enemyStarts) {
+      const [left, right] = enemyBounds(x, y);
+      enemies.push({ x, row: y, left, right, speed: x % 2 === 0 ? 0.08 : -0.08 });
+    }
+
+    playerX = start[0]; playerY = start[1]; playerVx = 0; playerVy = 0; onGround = false;
+    if (!keepScore) score = scoreAtLevelStart;
+    running = true; restartAt = 0; jumpWasDown = false; jumpPressedAt = -999999; lastGroundAt = performance.now();
+  }
+
+  function isSolid(x, y) {
+    if (x < 0 || x >= worldColumns) return true;
+    if (y >= worldRows) return false;
+    if (y < 0) return false;
+    return isSolidCell(x, y);
+  }
+
+  function playerCellsAt(x, y) {
+    const left = Math.floor(x);
+    const right = Math.floor(x + PLAYER_WIDTH - 0.001);
+    const top = Math.floor(y);
+    const bottom = Math.floor(y + PLAYER_HEIGHT - 0.001);
+    const cells = [];
+    for (let row = top; row <= bottom; row++) {
+      for (let col = left; col <= right; col++) cells.push([col, row]);
+    }
+    return cells;
+  }
+
+  function playerTouchesAt(x, y) {
+    return playerCellsAt(x, y).some(([cx, cy]) => isSolid(cx, cy));
+  }
+
+  function playerCell() {
+    return [Math.floor(playerX + PLAYER_WIDTH / 2), Math.floor(playerY + PLAYER_HEIGHT / 2)];
+  }
+
+  function standingOnJumpPad() {
+    const footRow = Math.floor(playerY + PLAYER_HEIGHT + 0.05);
+    const left = Math.floor(playerX);
+    const right = Math.floor(playerX + PLAYER_WIDTH - 0.001);
+    for (let x = left; x <= right; x++) if (setHas(jumpPads, x, footRow)) return true;
+    return false;
+  }
+
+  function horizontalInput() {
+    let dir = 0;
+    if (heldKeys.has("a") || heldKeys.has("left")) dir -= 1;
+    if (heldKeys.has("d") || heldKeys.has("right")) dir += 1;
+    return dir;
+  }
+
+  function jumpInput() {
+    return heldKeys.has("w") || heldKeys.has("up") || heldKeys.has("space");
+  }
+
+  function handleJump(now) {
+    const jumpDown = jumpInput();
+    if (jumpDown && !jumpWasDown) jumpPressedAt = now;
+    const buffered = now - jumpPressedAt <= JUMP_BUFFER;
+    const coyote = now - lastGroundAt <= COYOTE_TIME;
+    if (buffered && coyote && running) {
+      playerVy = JUMP_STRENGTH;
+      onGround = false;
+      jumpPressedAt = -999999;
+    }
+    jumpWasDown = jumpDown;
+  }
+
+  function movePlayerX(amount) {
+    const steps = Math.max(1, Math.floor(Math.abs(amount) / 0.05) + 1);
+    const step = amount / steps;
+    for (let i = 0; i < steps; i++) {
+      if (!playerTouchesAt(playerX + step, playerY)) playerX += step;
+      else { playerVx = 0; return; }
+    }
+  }
+
+  function movePlayerY(amount) {
+    onGround = false;
+    const steps = Math.max(1, Math.floor(Math.abs(amount) / 0.05) + 1);
+    const step = amount / steps;
+    for (let i = 0; i < steps; i++) {
+      if (!playerTouchesAt(playerX, playerY + step)) playerY += step;
+      else {
+        if (playerVy > 0) {
+          if (standingOnJumpPad()) { playerVy = BOUNCE_STRENGTH; onGround = false; }
+          else { playerVy = 0; onGround = true; lastGroundAt = performance.now(); }
+        } else playerVy = 0;
+        return;
+      }
+    }
+  }
+
+  function gameOver() {
+    running = false;
+    restartAt = performance.now() + 700;
+  }
+
+  function nextLevel() {
+    score += 10;
+    levelIndex += 1;
+    if (levelIndex >= LEVELS.length) { levelIndex = 0; score += 25; }
+    scoreAtLevelStart = score;
+    loadLevel(levelIndex, true);
+  }
+
+  function updateEnemies(step) {
+    for (const enemy of enemies) {
+      enemy.x += enemy.speed * step;
+      if (enemy.x < enemy.left || enemy.x > enemy.right) {
+        enemy.speed *= -1;
+        enemy.x += enemy.speed * step;
+      }
+    }
+  }
+
+  function updateLogic(now, step) {
+    const direction = horizontalInput();
+    handleJump(now);
+
+    if (direction !== 0) {
+      const accel = onGround ? GROUND_ACCEL : AIR_ACCEL;
+      playerVx = clamp(playerVx + direction * accel * step, -MAX_RUN_SPEED, MAX_RUN_SPEED);
+    }
+
+    playerVy = Math.min(playerVy + GRAVITY * step, MAX_FALL_SPEED);
+    movePlayerX(playerVx * step);
+    movePlayerY(playerVy * step);
+
+    if (direction === 0) {
+      const friction = onGround ? GROUND_FRICTION : AIR_FRICTION;
+      playerVx *= Math.pow(friction, step);
+      if (Math.abs(playerVx) < 0.01) playerVx = 0;
+    }
+
+    updateEnemies(step);
+
+    const touched = new Set(playerCellsAt(playerX, playerY).map(([x, y]) => cellKey(x, y)));
+    for (const coin of [...coins]) {
+      if (touched.has(coin)) { coins.delete(coin); score += 1; }
+    }
+
+    if ([...touched].some(k => spikes.has(k))) gameOver();
+    for (const enemy of enemies) {
+      if (touched.has(cellKey(Math.round(enemy.x), enemy.row))) gameOver();
+    }
+    if (playerY > worldRows + 2) gameOver();
+    if (touched.has(cellKey(goal[0], goal[1])) && running) nextLevel();
+  }
+
+  function viewportColumns() { return Math.min(MAX_VIEW_COLUMNS, worldColumns); }
+  function cameraLeft(viewColumns) { return clamp(Math.floor(playerX) - Math.floor(viewColumns / 3), 0, worldColumns - viewColumns); }
+
+  function tileAt(x, y) {
+    const [px, py] = playerCell();
+    if (x === px && y === py && running) return PLAYER;
+    for (const enemy of enemies) if (x === Math.round(enemy.x) && y === enemy.row) return ENEMY;
+    if (x === goal[0] && y === goal[1]) return GOAL;
+    if (setHas(coins, x, y)) return COIN;
+    if (setHas(spikes, x, y)) return SPIKE;
+    if (setHas(jumpPads, x, y)) return JUMP_PAD;
+    if (setHas(solids, x, y)) return BLOCK;
+    return EMPTY;
+  }
+
+  loadLevel(0, true);
+
+  return {
+    update(now, dt) {
+      if (checkExitKeys()) return;
+      const step = frameStep(dt);
+      popEvents();
+      if (!running && now >= restartAt) loadLevel(levelIndex, false);
+      if (running) updateLogic(now, step);
+    },
+
+    render() {
+      const view = viewportColumns();
+      const startX = cameraLeft(view);
+      const lines = [`${levelIndex + 1}/${LEVELS.length}  ${score}`];
+      for (let y = 0; y < worldRows; y++) {
+        let line = "|";
+        for (let x = startX; x < startX + view; x++) line += tileAt(x, y);
+        line += "|";
+        lines.push(line);
+      }
+      lines.push("+" + "-".repeat(view * BLOCK.length) + "+");
+      return lines.join("\n");
+    }
+  };
+}
+
+// ------------------------------------------------------------
+// 5. Pong
+// ------------------------------------------------------------
+
+function createPong() {
+  const PADDLE = "[]", BALL = "()", EMPTY = "  ";
+  const columns = 50, rows = 22;
+  const PADDLE_HEIGHT = 5, PADDLE_SPEED = 0.55;
+  const BALL_START_SPEED = 0.38, BALL_SPEED_UP = 1.04, MAX_BALL_SPEED = 0.85;
+
+  let leftScore, rightScore, leftY, rightY, ballX, ballY, ballVx, ballVy;
+
+  function resetBall(direction = choice([-1, 1])) {
+    ballX = columns / 2;
+    ballY = rows / 2;
+    ballVx = direction * BALL_START_SPEED;
+    ballVy = choice([-0.22, -0.15, 0.15, 0.22]);
+  }
+
+  function reset() {
+    leftScore = 0; rightScore = 0;
+    leftY = rows / 2 - PADDLE_HEIGHT / 2;
+    rightY = rows / 2 - PADDLE_HEIGHT / 2;
+    resetBall();
+  }
+
+  function paddleContains(paddleY, y) {
+    return paddleY <= y && y <= paddleY + PADDLE_HEIGHT;
+  }
+
+  function speedUpBall() {
+    ballVx = clamp(ballVx * BALL_SPEED_UP, -MAX_BALL_SPEED, MAX_BALL_SPEED);
+    ballVy = clamp(ballVy * BALL_SPEED_UP, -MAX_BALL_SPEED, MAX_BALL_SPEED);
+  }
+
+  function bounceFromPaddle(paddleY, side) {
+    const center = paddleY + PADDLE_HEIGHT / 2;
+    ballVy = (ballY - center) * 0.16;
+    ballVx = side * Math.abs(ballVx);
+    speedUpBall();
+  }
+
+  function updateLogic(step) {
+    if (heldKeys.has("w")) leftY -= PADDLE_SPEED * step;
+    if (heldKeys.has("s")) leftY += PADDLE_SPEED * step;
+    if (heldKeys.has("up")) rightY -= PADDLE_SPEED * step;
+    if (heldKeys.has("down")) rightY += PADDLE_SPEED * step;
+    leftY = clamp(leftY, 0, rows - PADDLE_HEIGHT);
+    rightY = clamp(rightY, 0, rows - PADDLE_HEIGHT);
+
+    ballX += ballVx * step;
+    ballY += ballVy * step;
+    if (ballY < 0) { ballY = 0; ballVy *= -1; }
+    if (ballY > rows - 1) { ballY = rows - 1; ballVy *= -1; }
+
+    const leftPaddleX = 1, rightPaddleX = columns - 2;
+    if (ballVx < 0 && ballX <= leftPaddleX + 1 && paddleContains(leftY, ballY)) {
+      ballX = leftPaddleX + 1;
+      bounceFromPaddle(leftY, 1);
+    }
+    if (ballVx > 0 && ballX >= rightPaddleX - 1 && paddleContains(rightY, ballY)) {
+      ballX = rightPaddleX - 1;
+      bounceFromPaddle(rightY, -1);
+    }
+    if (ballX < 0) { rightScore += 1; resetBall(1); }
+    if (ballX >= columns) { leftScore += 1; resetBall(-1); }
+  }
+
+  reset();
+
+  return {
+    update(now, dt) {
+      if (checkExitKeys()) return;
+      const step = frameStep(dt);
+      popEvents();
+      updateLogic(step);
+    },
+
+    render() {
+      const ballCol = Math.round(ballX), ballRow = Math.round(ballY);
+      const leftPaddleX = 1, rightPaddleX = columns - 2;
+      const leftTop = Math.round(leftY), rightTop = Math.round(rightY);
+      const score = `${leftScore}   ${rightScore}`;
+      const boardWidth = columns * PADDLE.length + 2;
+      const lines = [score.padStart(Math.floor((boardWidth + score.length) / 2)).padEnd(boardWidth)];
+
+      for (let y = 0; y < rows; y++) {
+        let line = "|";
+        for (let x = 0; x < columns; x++) {
+          const leftHere = x === leftPaddleX && leftTop <= y && y < leftTop + PADDLE_HEIGHT;
+          const rightHere = x === rightPaddleX && rightTop <= y && y < rightTop + PADDLE_HEIGHT;
+          const ballHere = x === ballCol && y === ballRow;
+          if (ballHere) line += BALL;
+          else if (leftHere || rightHere) line += PADDLE;
+          else line += EMPTY;
+        }
+        line += "|";
+        lines.push(line);
+      }
+
+      lines.push("+" + "-".repeat(columns * PADDLE.length) + "+");
+      return lines.join("\n");
+    }
+  };
+}
+
+// ------------------------------------------------------------
+// Main loop
+// ------------------------------------------------------------
+
+function renderStopped() {
+  return [
+    "Stopped.",
+    "",
+    "Refresh the page to play again."
+  ].join("\n");
+}
+
+function frame(now) {
+  const dt = Math.min((now - lastFrame) / 1000, 0.05);
+  lastFrame = now;
+
+  if (mode === "menu") {
+    updateMenu();
+    terminal.textContent = renderMenu();
+  } else if (mode === "game" && game) {
+    game.update(now, dt);
+    if (mode === "game" && game) terminal.textContent = game.render();
+  } else if (mode === "stopped") {
+    terminal.textContent = renderStopped();
+  }
+
+  requestAnimationFrame(frame);
+}
+
+terminal.textContent = renderMenu();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
